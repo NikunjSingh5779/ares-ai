@@ -20,6 +20,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from paper_trading.assets import asset_type_for
 from paper_trading.engine import ClosedTrade, PaperPosition, PaperTradingEngine
 
 logger = logging.getLogger("ares.paper_trading")
@@ -431,7 +432,7 @@ class PaperLedgerRepository:
                     opened_at, is_open, entry_commission, margin,
                     carry_cost, last_accrual_at
                 ) VALUES (
-                    :id, :portfolio_id, :symbol, 'crypto', :side, :quantity,
+                    :id, :portfolio_id, :symbol, :asset_type, :side, :quantity,
                     :entry_price, :current_price, :market_value, :unrealized_pnl,
                     :unrealized_pnl_pct, :stop_loss, :take_profit, :strategy_name,
                     :opened_at, true, :entry_commission, :margin,
@@ -461,6 +462,7 @@ class PaperLedgerRepository:
                 "id": position.id,
                 "portfolio_id": portfolio_id,
                 "symbol": position.symbol,
+                "asset_type": asset_type_for(position.symbol),
                 "side": position.side,
                 "quantity": position.quantity,
                 "entry_price": position.entry_price,

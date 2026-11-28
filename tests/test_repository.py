@@ -145,3 +145,11 @@ class TestMarketDataRepository:
         repo = MarketDataRepository()
         result = await repo.check_data_exists("BTC-USD", "yahoo", "1d")
         assert result is False
+
+    def test_query_sql_casts_nullable_filters(self) -> None:
+        """asyncpg cannot infer a type from an uncast NULL bind parameter."""
+        sql = str(MarketDataRepository.QUERY_SQL)
+        assert "CAST(:source AS" in sql
+        assert "CAST(:start_date AS" in sql
+        assert "CAST(:end_date AS" in sql
+        assert "(:source IS NULL OR source = CAST(:source AS" not in sql

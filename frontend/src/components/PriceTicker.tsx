@@ -4,9 +4,10 @@ import { useState, useEffect, useRef } from 'react';
 
 export function PriceTicker({ symbol = 'BTCUSDT' }: { symbol?: string }) {
   const [price, setPrice] = useState<number | null>(null);
-  const [prevPrice, setPrevPrice] = useState<number | null>(null);
   const [flash, setFlash] = useState<'up' | 'down' | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const priceRef = useRef<number | null>(null);
+  const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     const url = `wss://stream.binance.com:9443/ws/${symbol.toLowerCase()}@ticker`;
@@ -18,20 +19,25 @@ export function PriceTicker({ symbol = 'BTCUSDT' }: { symbol?: string }) {
       wsRef.current = ws;
 
       ws.onmessage = (event) => {
-        const data = JSON.parse(event.data);
-        if (data.c) {
-          const currentPrice = parseFloat(data.c);
+        let data: { c?: string };
+        try {
+          data = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        if (!data.c) return;
 
-          setPrice(p => {
-            if (p !== null && p !== currentPrice) {
-              setPrevPrice(p);
-              if (currentPrice > p) setFlash('up');
-              else if (currentPrice < p) setFlash('down');
+        const currentPrice = parseFloat(data.c);
+        if (!Number.isFinite(currentPrice)) return;
 
-              setTimeout(() => setFlash(null), 500);
-            }
-            return currentPrice;
-          });
+        const previous = priceRef.current;
+        priceRef.current = currentPrice;
+        setPrice(currentPrice);
+
+        if (previous !== null && previous !== currentPrice) {
+          setFlash(currentPrice > previous ? 'up' : 'down');
+          if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
+          flashTimerRef.current = setTimeout(() => setFlash(null), 500);
         }
       };
 
@@ -48,6 +54,10 @@ export function PriceTicker({ symbol = 'BTCUSDT' }: { symbol?: string }) {
     return () => {
       cancelled = true;
       if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (flashTimerRef.current) {
+        clearTimeout(flashTimerRef.current);
+        flashTimerRef.current = null;
+      }
       if (wsRef.current) {
         wsRef.current.onclose = null; // Prevent reconnect loop on unmount
         wsRef.current.close();

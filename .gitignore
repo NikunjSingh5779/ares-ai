@@ -30,6 +30,8 @@ Thumbs.db
 # Docker
 .docker/
 docker-compose.override.yml
+# Local TLS material; nginx generates a self-signed pair here on first start.
+docker/nginx/ssl/
 
 # Testing
 .coverage

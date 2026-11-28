@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Iterator
-from typing import cast
+from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -154,6 +154,9 @@ class _FakeSupervisor:
         symbol: str,
         request: str,
         timeout_seconds: float | None = None,
+        session_id: str | None = None,
+        candles: list[Any] | None = None,
+        interval: str = "1d",
     ) -> AsyncIterator[AgentState]:
         self.started.set()
         if self.error is not None:
@@ -204,7 +207,9 @@ class TestAnalyzeStream:
         # We need to mock _get_supervisor to return a supervisor
         # whose stream_analysis yields our fake events
         mock_supervisor = AsyncMock(spec=Supervisor)
-        mock_supervisor.stream_analysis = lambda symbol, request, timeout_seconds=None: fake_gen
+        mock_supervisor.stream_analysis = (
+            lambda symbol, request, timeout_seconds=None, session_id=None, candles=None, interval="1d": fake_gen
+        )
 
         with patch("backend.routers.analysis._get_supervisor", return_value=mock_supervisor):
             # Use StreamingResponse directly
@@ -233,7 +238,9 @@ class TestAnalyzeStream:
         fake_gen = _make_fake_stream_events(2)
 
         mock_supervisor = AsyncMock(spec=Supervisor)
-        mock_supervisor.stream_analysis = lambda symbol, request, timeout_seconds=None: fake_gen
+        mock_supervisor.stream_analysis = (
+            lambda symbol, request, timeout_seconds=None, session_id=None, candles=None, interval="1d": fake_gen
+        )
 
         with patch("backend.routers.analysis._get_supervisor", return_value=mock_supervisor):
             response = client.get("/api/v1/analyze/stream?symbol=BTC-USD&request=test")

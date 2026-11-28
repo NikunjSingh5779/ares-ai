@@ -98,6 +98,18 @@ export interface VisionOutput {
   rationale: string;
 }
 
+export interface KronosOutput {
+  confidence: number;
+  direction: "long" | "short" | "flat";
+  bias: "bullish" | "bearish" | "neutral";
+  predicted_prices: number[];
+  predicted_change_pct: number;
+  predicted_range_pct: number;
+  current_price: number;
+  model_used: string;
+  rationale: string;
+}
+
 // ─── Pipeline Status ────────────────────────────────────────────
 
 export interface PipelineStatus {
@@ -117,11 +129,14 @@ export interface AgentState {
   symbol: string;
   request: string;
   request_type: string;
+  interval?: string;
+  execute_trades?: boolean;
   pipeline_status: PipelineStatus;
   errors: Array<{ agent: string; error: string; error_type: string }>;
   model_chain_used: Record<string, string[]>;
   degraded: boolean;
   total_latency_ms: number;
+  agent_latencies?: Record<string, number>;
 
   market_analyst?: MarketAnalystOutput | null;
   quant?: QuantOutput | null;
@@ -133,6 +148,7 @@ export interface AgentState {
   journal?: JournalOutput | null;
   reflection?: ReflectionOutput | null;
   memory?: MemoryOutput | null;
+  kronos?: KronosOutput | null;
 }
 
 // ─── Portfolio & Trading ────────────────────────────────────────
@@ -391,19 +407,23 @@ export interface LiveStatusResponse {
   running: boolean;
   connected: boolean;
   mode: "human_approval" | "semi" | "auto";
+  live_trading_enabled?: boolean;
   kill_switch: {
     active: boolean;
     triggered_by: string | null;
     triggered_at: string | null;
     max_drawdown_pct: number;
+    storage_healthy?: boolean;
   };
   exchange: string;
   paper_record: PaperRecord;
 }
 
 export interface PaperRecord {
-  trades: number;
-  days: number;
+  trades?: number;
+  days?: number;
+  total_pnl?: number;
+  max_drawdown_pct?: number;
   promotion: {
     trades: { current: number; required: number };
     days: { current: number; required: number };

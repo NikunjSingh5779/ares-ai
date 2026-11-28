@@ -34,9 +34,14 @@
   Prometheus evaluates `alert-rules.yml` (7 rules). The dev stack has no
   Alertmanager, so rules appear on `/alerts` and in `ALERTS` but are not delivered
   anywhere.
+- The root stack's nginx proxies the Next.js frontend (`frontend:3000`) and the
+  backend, and the analysis SSE route disables `proxy_buffering` with a 3600 s read
+  timeout so incremental events are not held until the run ends. `docker/nginx/ssl`
+  is mounted read-write; `entrypoint.sh` generates a self-signed certificate when the
+  directory is empty, and `/healthz` on port 80 answers before the HTTPS redirect.
 
 ## Human check
-`docker compose config --quiet`, `docker compose up -d`, `curl localhost:8080/health`,
+`docker compose config --quiet`, `docker compose up -d`, `curl -kL localhost:8080/health`,
 Grafana dashboard loads, `docker/backup/backup.sh` produces an archive. The full-stack
 override command from the repo root is
 `docker compose --env-file .env -f docker/docker-compose.yml up -d`; never print resolved

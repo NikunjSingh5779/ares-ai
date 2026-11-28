@@ -626,7 +626,7 @@ async def _execute_agent_impl(
     # Build input from state — include previous agent outputs for downstream agents
     input_data: dict[str, Any] = {
         "symbol": state.symbol,
-        "interval": "1d",
+        "interval": state.interval or "1d",
         "lookback": 100,
         "request": state.request,
     }
@@ -637,23 +637,16 @@ async def _execute_agent_impl(
             break
         output = getattr(state, prev, None)
         if output is not None:
-            input_data[f"{prev}_output"] = output.model_dump()
+            # QuantInput names its upstream-context field differently.
+            key = f"{prev}_result" if agent_name == "quant" and prev == "market_analyst" else f"{prev}_output"
+            input_data[key] = output.model_dump()
 
     try:
-        agent_class = type(base_agent)
-        if agent_name in ("market_analyst", "quant", "risk"):
-            agent_instance = agent_class(  # type: ignore[call-arg]
-                router=router, ingestor=getattr(base_agent, "ingestor", None), context=agent_ctx
-            )
-        elif agent_name == "execution":
-            agent_instance = agent_class(  # type: ignore[call-arg]
-                engine=getattr(base_agent, "engine", None), context=agent_ctx
-            )
-        elif agent_name in ("journal", "reflection", "memory"):
-            agent_instance = agent_class(context=agent_ctx)
-        else:
-            # Fallback
-            agent_instance = agent_class(router=router, context=agent_ctx)  # type: ignore[call-arg]
+        # Preserve the registered instance's injected collaborators (ledger,
+        # live engine, session factory, ingestor, router) and only replace the
+        # per-run context.  Re-instantiating the class with a subset of its
+        # constructor arguments silently drops those dependencies.
+        agent_instance = base_agent.clone_with_context(agent_ctx)
 
         remaining = _remaining_seconds(state)
         try:
@@ -666,6 +659,15 @@ async def _execute_agent_impl(
             if _remaining_seconds(state) == 0.0:
                 raise AnalysisDeadlineExceededError(f"Analysis deadline exceeded during {agent_name}") from exc
             raise
+
+        # Journal normally buffers entries for batching.  A pipeline run is a
+        # natural flush boundary; without it a single-run deployment never
+        # persists a journal/signal row.
+        if agent_name == "journal":
+            writer = getattr(agent_instance, "writer", None)
+            flush_remaining = getattr(writer, "flush_remaining", None)
+            if callable(flush_remaining):
+                await flush_remaining()
 
         # Set the output
         update[agent_name] = output
@@ -698,6 +700,48 @@ async def _execute_agent_impl(
         return update
 
 
+async def _load_pipeline_candles(state: AgentState) -> list[Any] | None:
+    """Load the run's OHLCV window once for every downstream agent.
+
+    MarketAnalyst and Quant support pre-fetched candles.  Supplying them via
+    state avoids duplicate provider calls and, critically, gives execution and
+    vision the same candles instead of an empty state slice.
+    """
+    if state.candles:
+        return state.candles
+    if not state.symbol:
+        return None
+
+    context = _get_agent_context(state)
+    registry = context.get("registry")
+    if registry is None:
+        return None
+
+    for name in ("market_analyst", "quant"):
+        if not registry.has_agent(name):
+            continue
+        agent = registry.get(name).agent
+        ingestor = getattr(agent, "ingestor", None)
+        if ingestor is None:
+            continue
+        try:
+            from backend.data.models import MarketDataRequest
+
+            result = await ingestor.ingest(
+                MarketDataRequest(
+                    symbol=state.symbol,
+                    interval=state.interval or "1d",
+                    limit=100,
+                )
+            )
+        except Exception:  # noqa: BLE001 - data failure degrades, it never approves a trade
+            logger.warning("Pipeline candle load failed for %s", state.symbol, exc_info=True)
+            return None
+        candles = list(result.candles or [])
+        return candles or None
+    return None
+
+
 async def _analysis_and_vision_node(state: AgentState) -> dict[str, Any]:
     """Run market_analyst analysis and vision analysis concurrently.
 
@@ -713,21 +757,26 @@ async def _analysis_and_vision_node(state: AgentState) -> dict[str, Any]:
     registry = context.get("registry")
     ma_config = context["agent_configs"].get("market_analyst")
 
+    candles = await _load_pipeline_candles(state)
+    analysis_state = state.model_copy(update={"candles": candles}) if candles else state
+
     async def _run_ma():
         if registry and registry.has_agent("market_analyst"):
             reg = registry.get("market_analyst")
             if reg.agent is not None and not reg.agent.__class__.__name__.startswith("Stub"):
-                return await _execute_agent_impl("market_analyst", state, reg.agent, ma_config, router)
-        return await _execute_agent_node("market_analyst", state, router, ma_config)
+                return await _execute_agent_impl("market_analyst", analysis_state, reg.agent, ma_config, router)
+        return await _execute_agent_node("market_analyst", analysis_state, router, ma_config)
 
     ma_result, vision_result = await asyncio.gather(
         _run_ma(),
-        _vision_node_fn(state),
+        _vision_node_fn(analysis_state),
     )
 
     # Merge — MA fields take priority for shared keys; vision is separate
     merged: dict[str, Any] = dict(ma_result)
     merged["vision"] = vision_result.get("vision")
+    if candles:
+        merged["candles"] = candles
 
     # Merge pipeline_status from both
     ma_ps = ma_result.get("pipeline_status")
@@ -954,8 +1003,16 @@ class Supervisor:
         symbol: str,
         request: str,
         timeout_seconds: float | None = None,
+        session_id: str | None = None,
+        candles: list[Any] | None = None,
+        interval: str = "1d",
     ):
-        """Run a full analysis pipeline and stream state updates incrementally."""
+        """Run a full analysis pipeline and stream state updates incrementally.
+
+        ``session_id`` lets the API own the identifier before logging and the
+        post-run hook execute; otherwise the pipeline would persist a different
+        session id than the one returned to the client.
+        """
         from agents.state import AgentState
 
         if self.graph is None:
@@ -966,7 +1023,9 @@ class Supervisor:
             request=request,
             request_type="analysis",
             request_id=str(uuid.uuid4()),
-            session_id=str(uuid.uuid4()),
+            session_id=session_id or str(uuid.uuid4()),
+            candles=candles,
+            interval=interval,
         )
         if timeout_seconds is not None:
             state.deadline_monotonic = time.monotonic() + timeout_seconds
@@ -992,15 +1051,19 @@ class Supervisor:
 
     async def log_execution(self, state: AgentState) -> None:
         """Log all agent outputs from a completed run."""
+        failed = set(state.pipeline_status.failed_nodes)
         for agent_name in PIPELINE_ORDER:
             output = getattr(state, agent_name, None)
             if output is not None:
                 chain = state.model_chain_used.get(agent_name, [])
+                # Prefer the model the agent actually used (e.g. Kronos'
+                # fallback marker) over the primary chain entry.
+                reported_model = getattr(output, "model_used", None)
                 await self.logger.log(
                     agent_name=agent_name,
-                    model_used=chain[0] if chain else "unknown",
+                    model_used=reported_model or (chain[0] if chain else "unknown"),
                     model_chain=chain,
-                    success=True,
+                    success=agent_name not in failed,
                     output_data=output.model_dump() if hasattr(output, "model_dump") else None,
                     latency_ms=state.agent_latencies.get(agent_name, 0) if hasattr(state, "agent_latencies") else 0,
                     degraded_mode=state.degraded,

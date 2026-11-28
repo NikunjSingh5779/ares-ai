@@ -10,8 +10,12 @@ const POLL_INTERVAL_MS = 1000;
 /** Maximum backoff after a transient status failure. */
 const MAX_BACKOFF_MS = 8000;
 
-/** Safety timeout — stop polling after this many ms. */
-const SAFETY_TIMEOUT_MS = 60_000;
+/**
+ * Safety timeout. The backend's own analysis gate defaults to 300 s
+ * (`analysis_timeout_seconds`); allow a margin so the last status write is
+ * visible before the client declares the run lost.
+ */
+const SAFETY_TIMEOUT_MS = 330_000;
 
 /**
  * Hook that owns the full trigger → poll → complete lifecycle for
@@ -25,7 +29,7 @@ const SAFETY_TIMEOUT_MS = 60_000;
  *   - Backs off exponentially after transient status failures
  *   - Aborts the active poll on unmount
  *   - Detects pipeline completion (when the "memory" node is done)
- *   - Resets `running` to false on completion or on a 60s safety timeout
+ *   - Resets `running` to false on completion or on a 330s safety timeout
  *
  * Pages that use this hook no longer manage their own `running` state
  * or call `analyze()` directly.
@@ -38,12 +42,33 @@ export function usePipelinePolling() {
 
   const runningRef = useRef(false);
   const mountedRef = useRef(true);
+  /** Session id of the run that polling must follow. */
+  const sessionIdRef = useRef<string | null>(null);
+  const refreshControllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      refreshControllerRef.current?.abort();
     };
+  }, []);
+
+  /** Read the last run without triggering a new analysis. */
+  const refreshStatus = useCallback(async (): Promise<void> => {
+    refreshControllerRef.current?.abort();
+    const controller = new AbortController();
+    refreshControllerRef.current = controller;
+    try {
+      const next = await getAgentStatus(undefined, controller.signal);
+      if (mountedRef.current && !controller.signal.aborted) {
+        setStatus(next);
+      }
+    } catch (e) {
+      if (mountedRef.current && !controller.signal.aborted) {
+        setError(e instanceof Error ? e.message : "Could not load agent status");
+      }
+    }
   }, []);
 
   /** Trigger a pipeline analysis.  Returns after the backend accepts it;
@@ -57,8 +82,9 @@ export function usePipelinePolling() {
       setTimedOut(false);
 
       try {
-        await analyze(symbol, requestText);
+        const accepted = await analyze(symbol, requestText);
         if (!mountedRef.current) return;
+        sessionIdRef.current = accepted?.session_id ?? null;
         // Polling starts only after the backend has installed the new
         // pipeline state, so an immediate poll cannot read the previous run.
         setRunning(true);
@@ -119,7 +145,7 @@ export function usePipelinePolling() {
       controller = current;
 
       try {
-        const next = await getAgentStatus(current.signal);
+        const next = await getAgentStatus(sessionIdRef.current ?? undefined, current.signal);
         if (cancelled) return;
 
         setStatus(next);
@@ -168,5 +194,5 @@ export function usePipelinePolling() {
     };
   }, [running]);
 
-  return { status, running, error, timedOut, runAnalysis };
+  return { status, running, error, timedOut, runAnalysis, refreshStatus };
 }

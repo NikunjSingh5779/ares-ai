@@ -137,6 +137,18 @@ class TestRuleBasedRisk:
         assert result["approved"] is False
         assert "did not pass consensus" in result["rationale"]
 
+    def test_rejected_at_exactly_eighty_confidence(self, sample_indicators: dict[str, Any]) -> None:
+        """The consensus gate is strictly greater than 80%, not >=."""
+        result = _rule_based_risk(
+            "BTC-USD",
+            sample_indicators,
+            market_analyst_output={"direction": "long", "confidence": 80.0},
+            quant_output={"direction": "long", "confidence": 80.0},
+            consensus_output=None,
+        )
+        assert result["approved"] is False
+        assert "did not pass consensus" in result["rationale"]
+
     def test_rejected_when_consensus_not_approved(self, sample_indicators: dict[str, Any]) -> None:
         """Consensus output says not approved → rejected."""
         result = _rule_based_risk(

@@ -46,94 +46,95 @@ export default function PortfolioPage() {
 
   // Build equity curve from closed trades
   useEffect(() => {
-    if (!portfolio || !chartRef.current || orders.length === 0) return;
+    if (!portfolio || !chartRef.current) return;
 
-    if (!chartApiRef.current) {
-      import("lightweight-charts").then(({ createChart, ColorType, LineSeries }) => {
-        if (!chartRef.current) return;
-        const chart = createChart(chartRef.current, {
-          layout: {
-            background: { type: ColorType.Solid, color: "transparent" },
-            textColor: "#8b8b93",
-            fontFamily: "JetBrains Mono, monospace",
-          },
-          grid: {
-            vertLines: { color: "rgba(255,255,255,0.04)" },
-            horzLines: { color: "rgba(255,255,255,0.04)" },
-          },
-          width: chartRef.current.clientWidth,
-          height: 300,
-          crosshair: {
-            vertLine: { color: "rgba(99,102,241,0.3)", labelBackgroundColor: "#6366f1" },
-            horzLine: { color: "rgba(99,102,241,0.3)", labelBackgroundColor: "#6366f1" },
-          },
-          timeScale: {
-            borderColor: "rgba(255,255,255,0.08)",
-          },
-          rightPriceScale: {
-            borderColor: "rgba(255,255,255,0.08)",
-          },
-        });
+    if (orders.length === 0) {
+      seriesRef.current?.setData([]);
+      return;
+    }
 
-        const series = chart.addSeries(LineSeries, {
-          color: "#22c55e",
-          lineWidth: 2,
-          crosshairMarkerBackgroundColor: "#22c55e",
-          crosshairMarkerBorderColor: "#22c55e",
-          lastValueVisible: true,
-          priceFormat: {
-            type: "price",
-            precision: 2,
-            minMove: 0.01,
-          },
-        });
-
-        chart.subscribeCrosshairMove((param) => {
-          if (param.time && param.point) {
-            chartRef.current?.style.setProperty("cursor", "crosshair");
-          }
-        });
-
-        chartApiRef.current = chart;
-        seriesRef.current = series;
-
-        // Build cumulative PnL data
-        const data: LineData[] = [];
-        let pnl = portfolio.initial_capital + portfolio.total_pnl;
-        
-        // Reverse order so oldest is first
-        const sorted = [...orders].sort((a, b) => 
-          new Date(a.exit_at).getTime() - new Date(b.exit_at).getTime()
-        );
-        
-        sorted.forEach((o) => {
-          data.push({
-            time: new Date(o.exit_at).toISOString().split("T")[0] as string,
-            value: pnl,
-          });
-          pnl += o.pnl;
-        });
-
-        series.setData(data);
-        chart.timeScale().fitContent();
-      });
-    } else if (seriesRef.current) {
-      // Build cumulative PnL data
-      const data: LineData[] = [];
-    let cumulativePnL = 0;
-    data.push({ time: orders[0]?.entry_at?.split("T")[0] || "2024-01-01", value: portfolio.initial_capital });
-
+    // Aggregate PnL per exit day. lightweight-charts requires strictly
+    // ascending, unique time values, so two trades closed on the same day
+    // must become one point.
+    const dailyPnl = new Map<string, number>();
     for (const trade of orders) {
-      cumulativePnL += trade.pnl;
-      const time = trade.exit_at?.split("T")[0];
-      if (time) {
-        data.push({ time, value: portfolio.initial_capital + cumulativePnL });
-      }
+      const day = trade.exit_at?.slice(0, 10);
+      if (!day) continue;
+      dailyPnl.set(day, (dailyPnl.get(day) ?? 0) + trade.pnl);
     }
 
-    seriesRef.current?.setData(data);
+    const data: LineData[] = [];
+    let equity = portfolio.initial_capital;
+    for (const day of [...dailyPnl.keys()].sort()) {
+      equity += dailyPnl.get(day) ?? 0;
+      data.push({ time: day, value: equity });
     }
 
+    if (chartApiRef.current && seriesRef.current) {
+      seriesRef.current.setData(data);
+      chartApiRef.current.timeScale().fitContent();
+      return;
+    }
+
+    let cancelled = false;
+    void import("lightweight-charts").then(({ createChart, ColorType, LineSeries }) => {
+      if (cancelled || !chartRef.current || chartApiRef.current) return;
+      const chart = createChart(chartRef.current, {
+        layout: {
+          background: { type: ColorType.Solid, color: "transparent" },
+          textColor: "#8b8b93",
+          fontFamily: "JetBrains Mono, monospace",
+        },
+        grid: {
+          vertLines: { color: "rgba(255,255,255,0.04)" },
+          horzLines: { color: "rgba(255,255,255,0.04)" },
+        },
+        width: chartRef.current.clientWidth,
+        height: 300,
+        crosshair: {
+          vertLine: { color: "rgba(99,102,241,0.3)", labelBackgroundColor: "#6366f1" },
+          horzLine: { color: "rgba(99,102,241,0.3)", labelBackgroundColor: "#6366f1" },
+        },
+        timeScale: {
+          borderColor: "rgba(255,255,255,0.08)",
+        },
+        rightPriceScale: {
+          borderColor: "rgba(255,255,255,0.08)",
+        },
+      });
+
+      const series = chart.addSeries(LineSeries, {
+        color: "#22c55e",
+        lineWidth: 2,
+        crosshairMarkerBackgroundColor: "#22c55e",
+        crosshairMarkerBorderColor: "#22c55e",
+        lastValueVisible: true,
+        priceFormat: {
+          type: "price",
+          precision: 2,
+          minMove: 0.01,
+        },
+      });
+
+      chart.subscribeCrosshairMove((param) => {
+        if (param.time && param.point) {
+          chartRef.current?.style.setProperty("cursor", "crosshair");
+        }
+      });
+
+      chartApiRef.current = chart;
+      seriesRef.current = series;
+      series.setData(data);
+      chart.timeScale().fitContent();
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [portfolio, orders]);
+
+  // Resize the chart with the window.
+  useEffect(() => {
     const handleResize = () => {
       if (chartRef.current) {
         chartApiRef.current?.applyOptions({ width: chartRef.current.clientWidth });
@@ -141,7 +142,7 @@ export default function PortfolioPage() {
     };
     window.addEventListener("resize", handleResize);
     return () => window.removeEventListener("resize", handleResize);
-  }, [portfolio, orders]);
+  }, []);
 
   // Cleanup chart on unmount
   useEffect(() => {

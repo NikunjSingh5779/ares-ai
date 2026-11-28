@@ -6,6 +6,7 @@ Endpoints:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -32,6 +33,54 @@ class BacktestRequest(BaseModel):
     initial_capital: float = Field(default=100000.0, description="Starting capital")
     strategy: str = Field(default="momentum", description="Strategy to run")
     days_back: int = Field(default=365 * 2, description="How many days of history to fetch")
+
+
+def _generate_backtest_signals(
+    candles: list[Any],
+    strategy: str,
+    symbol: str,
+) -> list[Signal]:
+    """CPU-bound signal generation, run in a worker thread by the route."""
+    signals: list[Signal] = []
+    for i in range(MIN_CANDLES_REQUIRED, len(candles)):
+        window = candles[: i + 1]
+        current_candle = window[-1]
+        inds = compute_all_indicators(window)
+        try:
+            quant_out = _rule_based_quant(symbol, inds, strategy_hint=strategy)
+        except Exception as e:
+            logger.warning("Strategy evaluation failed at index %s: %s", i, e)
+            continue
+
+        direction = quant_out.get("direction", "flat")
+        confidence = quant_out.get("confidence", 0.0)
+        if direction not in ("long", "short") or confidence <= 60.0:
+            continue
+
+        params = quant_out.get("params") or {}
+        entry_price = float(current_candle.close)
+        stop_loss_pct = params.get("stop_loss_pct")
+        take_profit_pct = params.get("take_profit_pct")
+        stop_loss = None
+        take_profit = None
+        if stop_loss_pct:
+            factor = 1 - stop_loss_pct / 100 if direction == "long" else 1 + stop_loss_pct / 100
+            stop_loss = entry_price * factor
+        if take_profit_pct:
+            factor = 1 + take_profit_pct / 100 if direction == "long" else 1 - take_profit_pct / 100
+            take_profit = entry_price * factor
+
+        signals.append(
+            {
+                "direction": direction,
+                "timestamp": current_candle.timestamp,
+                "strategy_name": quant_out.get("strategy_name", strategy),
+                "confidence": confidence,
+                "stop_loss": stop_loss,
+                "take_profit": take_profit,
+            }
+        )
+    return signals
 
 
 @router.post("/run")
@@ -66,40 +115,14 @@ async def run_backtest(request: BacktestRequest) -> dict[str, Any]:
             detail=f"Not enough data. Got {len(candles)} candles, need at least {MIN_CANDLES_REQUIRED}.",
         )
 
-    # 2. Generate signals iteratively (simulating a live feed)
-    signals: list[Signal] = []
-
-    # Start simulating from the point where we have enough history for SMA200
-    for i in range(MIN_CANDLES_REQUIRED, len(candles)):
-        # Provide history up to the current candle
-        window = candles[: i + 1]
-        current_candle = window[-1]
-
-        # Calculate indicators
-        inds = compute_all_indicators(window)
-
-        # Run the rule-based quant logic (no LLM, fast)
-        try:
-            quant_out = _rule_based_quant(request.symbol, inds, strategy_hint=request.strategy)
-        except Exception as e:
-            logger.warning(f"Strategy evaluation failed at index {i}: {e}")
-            continue
-
-        direction = quant_out.get("direction", "neutral")
-        confidence = quant_out.get("confidence", 0.0)
-
-        # Only take signals above a basic confidence threshold (e.g. 60%)
-        if direction != "neutral" and confidence > 60.0:
-            signals.append(
-                {
-                    "direction": direction,
-                    "timestamp": current_candle.timestamp,
-                    "strategy_name": quant_out.get("strategy_name", request.strategy),
-                    "confidence": confidence,
-                    "stop_loss": quant_out.get("stop_loss"),
-                    "take_profit": quant_out.get("take_profit"),
-                }
-            )
+    # 2. Generate signals iteratively (simulating a live feed).  Indicator
+    # math is CPU-bound, so keep it off the event loop.
+    signals = await asyncio.to_thread(
+        _generate_backtest_signals,
+        candles,
+        request.strategy,
+        request.symbol,
+    )
 
     if not signals:
         logger.warning(f"No valid signals generated for {request.symbol} over {len(candles)} candles")

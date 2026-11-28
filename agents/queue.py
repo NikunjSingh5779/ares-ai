@@ -40,9 +40,9 @@ class ModelRequestQueue:
         Blocks until a slot is available within the RPM limit.
         If max_queued is exceeded, raises RuntimeError.
         """
-        if self._pending > self.max_queued:
+        if self._pending >= self.max_queued:
             raise RuntimeError(
-                f"Queue full for model '{self.model_id}': {self._pending} pending > {self.max_queued} max"
+                f"Queue full for model '{self.model_id}': {self._pending} pending >= {self.max_queued} max"
             )
 
         self._pending += 1
@@ -53,38 +53,42 @@ class ModelRequestQueue:
             self._pending -= 1
 
     async def _wait_for_slot(self) -> float:
-        """Wait until a slot is available. Returns wait time in seconds."""
-        async with self._lock:
-            now = time.monotonic()
+        """Wait until a slot is available. Returns wait time in seconds.
 
-            # Enforce minimal stagger to prevent API burst limit 429s
-            time_since_last = now - self._last_request_time
-            if time_since_last < 0.25:
-                stagger_wait = 0.25 - time_since_last
-                await asyncio.sleep(stagger_wait)
+        The lock protects only the in-memory bookkeeping.  It is released
+        before every sleep so one rate-limited caller cannot block unrelated
+        callers for the remainder of the window.
+        """
+        total_wait = 0.0
+        while True:
+            async with self._lock:
                 now = time.monotonic()
 
-            # Remove timestamps older than 60 seconds
-            window_start = now - 60.0
-            self._slots = [t for t in self._slots if t > window_start]
+                # Enforce minimal stagger to prevent API burst limit 429s.
+                time_since_last = now - self._last_request_time
+                if time_since_last < 0.25:
+                    wait_time = 0.25 - time_since_last
+                    rate_limited = False
+                else:
+                    # Remove timestamps older than 60 seconds.
+                    window_start = now - 60.0
+                    self._slots = [t for t in self._slots if t > window_start]
 
-            # If we're under the limit, permit immediately
-            if len(self._slots) < self.rpm:
-                self._slots.append(now)
-                self._last_request_time = now
-                return 0.0
+                    # If we're under the limit, permit immediately.
+                    if len(self._slots) < self.rpm:
+                        self._slots.append(now)
+                        self._last_request_time = now
+                        return total_wait
 
-            # Need to wait — oldest slot expires in `oldest + 60 - now` seconds
-            oldest = min(self._slots)
-            wait_time = oldest + 60.0 - now
+                    # The oldest slot expires in `oldest + 60 - now` seconds.
+                    oldest = min(self._slots)
+                    wait_time = oldest + 60.0 - now
+                    rate_limited = True
+
             if wait_time > 0:
                 await asyncio.sleep(wait_time)
-
-            # After waiting, add a new slot
-            new_now = time.monotonic()
-            self._slots.append(new_now)
-            self._last_request_time = new_now
-            return wait_time
+                if rate_limited:
+                    total_wait += wait_time
 
     async def release(self) -> None:
         """Release a slot. Not strictly needed with sliding window,
@@ -120,11 +124,20 @@ class QueueRegistry:
     def __init__(self) -> None:
         self._queues: dict[str, ModelRequestQueue] = {}
 
-    def get(self, model_id: str, rpm: int = 20) -> ModelRequestQueue:
-        """Get or create a queue for a model."""
-        if model_id not in self._queues:
-            self._queues[model_id] = ModelRequestQueue(model_id=model_id, rpm=rpm)
-        return self._queues[model_id]
+    def get(self, model_id: str, rpm: int | None = None) -> ModelRequestQueue:
+        """Get or create a queue for a model.
+
+        A non-``None`` ``rpm`` updates an existing queue so a changed roster
+        limit takes effect.  Read-only callers omit it and never mutate the
+        limit (the registry is also exposed for stats and tests).
+        """
+        queue = self._queues.get(model_id)
+        if queue is None:
+            queue = ModelRequestQueue(model_id=model_id, rpm=rpm if rpm is not None else 20)
+            self._queues[model_id] = queue
+        elif rpm is not None and queue.rpm != rpm:
+            queue.rpm = rpm
+        return queue
 
     def register(self, model_id: str, rpm: int) -> ModelRequestQueue:
         """Register a queue with a specific RPM."""

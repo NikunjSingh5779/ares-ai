@@ -359,8 +359,12 @@ export async function getMemory(): Promise<{
 
 // ─── Agents ─────────────────────────────────────────────────────
 
-export async function getAgentStatus(signal?: AbortSignal): Promise<AgentStatusResponse> {
-  return request<AgentStatusResponse>("/api/v1/agents/status", {
+export async function getAgentStatus(
+  sessionId?: string,
+  signal?: AbortSignal,
+): Promise<AgentStatusResponse> {
+  const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "";
+  return request<AgentStatusResponse>(`/api/v1/agents/status${query}`, {
     signal,
     timeoutMs: 10_000,
   });

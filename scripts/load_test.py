@@ -19,9 +19,21 @@ Designed for CI/CD pipeline integration:
 
 from __future__ import annotations
 
+import os
 import random
 
 from locust import FastHttpUser, between, task
+
+
+def _api_key() -> str:
+    """Read the API key from the environment; never hardcode a default."""
+    key = os.environ.get("LOAD_TEST_API_KEY") or os.environ.get("API_SECRET_KEY", "")
+    if not key:
+        raise RuntimeError(
+            "Set API_SECRET_KEY (or LOAD_TEST_API_KEY) before running the load test; "
+            "the API rejects requests without a real key."
+        )
+    return key
 
 
 class HealthUser(FastHttpUser):  # type: ignore[misc]
@@ -43,7 +55,7 @@ class AnalysisUser(FastHttpUser):  # type: ignore[misc]
 
     def on_start(self) -> None:
         """Set up API key from environment."""
-        self.api_key = "changeme_in_production"
+        self.api_key = _api_key()
 
     @task(5)
     def analyze(self) -> None:
@@ -92,7 +104,7 @@ class MixedUser(FastHttpUser):  # type: ignore[misc]
     wait_time = between(1.0, 3.0)
 
     def on_start(self) -> None:
-        self.api_key = "changeme_in_production"
+        self.api_key = _api_key()
 
     @task(3)
     def health(self) -> None:

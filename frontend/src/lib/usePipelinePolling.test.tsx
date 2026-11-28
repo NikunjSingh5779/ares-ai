@@ -159,7 +159,41 @@ describe("usePipelinePolling", () => {
     expect(result.current.running).toBe(false);
   });
 
-  it("stops at the 60 second safety timeout", async () => {
+  it("polls the accepted session id, not just the latest run", async () => {
+    analyzeMock.mockResolvedValue({
+      status: "accepted",
+      message: "started",
+      session_id: "session-42",
+    });
+    statusMock.mockResolvedValue(
+      agentStatus({ pipeline_status: pipeline({ completed_nodes: ["memory"] }) }),
+    );
+
+    const { result } = renderHook(() => usePipelinePolling());
+
+    await act(async () => {
+      await result.current.runAnalysis("BTC-USD", "Analyze");
+    });
+
+    expect(statusMock).toHaveBeenCalledWith("session-42", expect.any(AbortSignal));
+    expect(result.current.running).toBe(false);
+  });
+
+  it("reads the last run without triggering an analysis", async () => {
+    statusMock.mockResolvedValue(agentStatus());
+
+    const { result } = renderHook(() => usePipelinePolling());
+
+    await act(async () => {
+      await result.current.refreshStatus();
+    });
+
+    expect(analyzeMock).not.toHaveBeenCalled();
+    expect(statusMock).toHaveBeenCalledWith(undefined, expect.any(AbortSignal));
+    expect(result.current.status?.request_id).toBe("req-1");
+  });
+
+  it("stops at the 330 second safety timeout", async () => {
     analyzeMock.mockResolvedValue({} as never);
     statusMock.mockResolvedValue(agentStatus());
 
@@ -170,7 +204,7 @@ describe("usePipelinePolling", () => {
     });
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.advanceTimersByTimeAsync(330_000);
     });
 
     expect(result.current.timedOut).toBe(true);

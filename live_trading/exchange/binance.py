@@ -8,6 +8,7 @@ Requires: ccxt (``pip install ccxt``)
 
 from __future__ import annotations
 
+import contextlib
 import typing
 from typing import Any, Literal
 
@@ -117,8 +118,12 @@ class BinanceConnector(ExchangeConnector):
             raise ExchangeConnectionError(f"Binance connection failed: {exc}") from exc
 
     async def disconnect(self) -> None:
+        client = self._client
         self._client = None
         self._connected = False
+        if client is not None:
+            with contextlib.suppress(Exception):
+                await client.close()
 
     @property
     def is_connected(self) -> bool:

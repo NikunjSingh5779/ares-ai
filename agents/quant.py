@@ -406,7 +406,9 @@ def _build_breakout_signal(indicators: dict[str, Any]) -> dict[str, Any]:
     lower = bb.get("lower", 0)
     mid = bb.get("middle", 0)
     breaking_upper = upper and price >= upper
-    direction = "short" if breaking_upper else "long"
+    # A breakout trades in the direction of the break: above the upper band is
+    # long, below the lower band is short.
+    direction = "long" if breaking_upper else "short"
     bandwidth = ((upper - lower) / mid) if (mid and mid != 0) else 0
     expected_return = round(bandwidth * 0.5 * 100, 2) if bandwidth else None
     confidence = 60.0

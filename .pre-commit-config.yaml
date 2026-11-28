@@ -3,7 +3,7 @@
 # Run all: pre-commit run --all-files
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v4.6.0
+    rev: v5.0.0
     hooks:
       - id: trailing-whitespace
       - id: end-of-file-fixer
@@ -12,14 +12,20 @@ repos:
         args: [--maxkb=500]
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.6.0
+    rev: v0.17.2
     hooks:
       - id: ruff
         args: [--fix]
+      - id: ruff-format
 
-  - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v1.11.0
+  # Run the project's own mypy configuration through uv so the hook matches
+  # the CI gate instead of using a separate hook environment with different
+  # flags and missing dependencies.
+  - repo: local
     hooks:
       - id: mypy
-        args: [--no-strict-optional, --ignore-missing-imports]
-        files: ^(backend/|agents/|database/|configs/)
+        name: mypy
+        entry: uv run mypy
+        language: system
+        types: [python]
+        pass_filenames: false

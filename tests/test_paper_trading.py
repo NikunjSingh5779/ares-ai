@@ -18,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from paper_trading.assets import asset_type_for, data_source_for, is_crypto
 from paper_trading.engine import PaperTradingEngine
 
 # ---------------------------------------------------------------------------
@@ -1125,3 +1126,22 @@ class TestPartialCloses:
         assert position.quantity == pytest.approx(500.0)
         assert position.requested_quantity == pytest.approx(1000.0)
         assert position.entry_order_status == "partially_filled"
+
+
+class TestAssetClassification:
+    """Crypto is priced from Binance; everything else from Yahoo."""
+
+    def test_mapped_crypto_symbol(self) -> None:
+        assert is_crypto("BTC-USD") is True
+        assert data_source_for("BTC-USD") == "binance"
+        assert asset_type_for("BTC-USD") == "crypto"
+
+    def test_equity_symbol(self) -> None:
+        assert is_crypto("AAPL") is False
+        assert data_source_for("AAPL") == "yahoo"
+        assert asset_type_for("AAPL") == "stock"
+
+    def test_crypto_pair_not_in_map_falls_back_to_yahoo(self) -> None:
+        # ETH-BTC is a Binance pair; ETH-EUR is not in the canonical map.
+        assert is_crypto("ETH-BTC") is True
+        assert data_source_for("ETH-EUR") == "yahoo"

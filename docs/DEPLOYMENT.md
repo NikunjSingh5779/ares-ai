@@ -32,7 +32,9 @@ mode, promotion, and exchange gates still apply.
 6. `LIVE_TRADING_ENABLED=false` unless a human has completed every live gate.
 7. `DEFAULT_TRADING_MODE=human_approval` for the default deployment.
 8. TLS terminates at nginx or another trusted proxy; `TRUSTED_PROXIES` is set
-   only when a proxy supplies `X-Forwarded-For`.
+   only when a proxy supplies `X-Forwarded-For`. The root stack's nginx
+   generates a self-signed pair in `docker/nginx/ssl/` on first start when none
+   is mounted — replace it with real certificates before exposing the stack.
 9. `API_CORS_ORIGINS` lists only the real dashboard origin(s).
 10. Backups are configured and tested; the root stack includes a backup
     service but restore is an operator responsibility.

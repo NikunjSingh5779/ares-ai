@@ -37,6 +37,10 @@ COPY --from=builder /app/package.json ./package.json
 # Copy standalone server (Next.js outputFileTracing)
 COPY --from=builder /app/.next/standalone ./
 
+# Static chunks are not part of the standalone output; without them the
+# pages load but every stylesheet and client bundle 404s.
+COPY --from=builder /app/.next/static ./.next/static
+
 EXPOSE 3000
 
 CMD ["node", "server.js"]

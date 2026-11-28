@@ -187,7 +187,7 @@ def _rule_based_risk(
         ma_dir = str(market_analyst_output.get("direction", "flat"))
         quant_dir = str(quant_output.get("direction", "flat"))
         consensus_approved = (
-            ma_conf >= 80.0 and quant_conf >= 80.0 and ma_dir == quant_dir and ma_dir in ("long", "short")
+            ma_conf > 80.0 and quant_conf > 80.0 and ma_dir == quant_dir and ma_dir in ("long", "short")
         )
     if not consensus_approved:
         return {

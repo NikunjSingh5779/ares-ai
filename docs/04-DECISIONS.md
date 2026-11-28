@@ -896,3 +896,39 @@ positions — the promotion gate sees more, smaller trades for the same position
 accounting for partial closes allocates accrued carry by fraction; carry accrued after a
 backdated partial close can allocate to a later clock, matching the existing full-close
 property. `docs/DATABASE.md` shows no schema change; `database/schema.sql` is untouched.
+
+## ADR-028 — Registered agents are cloned per run and share one candle window
+
+**Status:** accepted 2026-11-29.
+
+**Context:** The supervisor rebuilt each agent with `type(agent)(...)` and a subset of
+constructor arguments. Registered instances own injected collaborators (paper ledger,
+live engine, session factory, market-data ingestor, model router); reconstructing them
+silently dropped those dependencies, so execution/journal/live paths degraded without an
+error. Market Analyst, vision, and execution also fetched or received different (or
+empty) candle windows in the same run.
+
+**Decision:**
+- `BaseAgent.clone_with_context(context)` returns a shallow copy with a fresh context and
+  execution log. Mutable collaborators are intentionally shared; the ledger and journal
+  writer are safe for concurrent use.
+- The supervisor clones the registered instance instead of introspecting constructors.
+  A new agent inherits collaborators by being registered; it must not require per-run
+  constructor arguments.
+- The supervisor loads the OHLCV window once per run, stores it on `AgentState.candles`,
+  and passes the same list to Market Analyst, vision, and execution. `AgentState.interval`
+  (default `1d`) controls the request instead of a hardcoded value.
+- The API passes its own `session_id` into `Supervisor.stream_analysis`, so agent logs and
+  the post-run hook persist the id the client was given.
+
+**Alternatives considered:**
+- *Re-instantiate with the full dependency set.* Rejected: it drifts whenever a
+  constructor changes and is exactly how the collaborators were lost.
+- *Let each agent fetch its own candles.* Rejected: duplicate provider calls and
+  inconsistent windows across agents in one decision.
+- *Let the supervisor mint the session id.* Rejected: the API must return an id before
+  the background run starts.
+
+**Consequences:** `AgentState` checkpoints carry the candle list (bounded to 100), and
+agents that need a collaborator must receive it at registration time. Tests cover clone
+identity, candle reuse, and session-id propagation.

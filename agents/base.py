@@ -15,11 +15,12 @@ Per AGENT I/O CONTRACTS (see CLAUDE.md):
 
 from __future__ import annotations
 
+import copy
 import time
 import uuid
 from abc import ABC, abstractmethod
 from datetime import UTC, datetime
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, Self, TypeVar
 
 from pydantic import BaseModel, ConfigDict
 
@@ -98,6 +99,29 @@ class BaseAgent(ABC, Generic[InputT, OutputT]):
             Validated output matching output_schema.
         """
         ...
+
+    def clone_with_context(self, context: AgentContext) -> Self:
+        """Return a per-run shallow copy with a fresh context and execution log.
+
+        Registered agent instances own injected collaborators (ledger, live
+        engine, session factory, ingestor, router).  Re-instantiating the class
+        with a subset of constructor arguments silently drops those
+        collaborators, so the supervisor clones the registered instance
+        instead.  Mutable collaborators are intentionally shared: the ledger
+        and journal writer are safe for concurrent use.
+        """
+        clone = copy.copy(self)
+        clone.context = context
+        clone.execution_log = {
+            "agent": self.agent_name,
+            "started_at": None,
+            "completed_at": None,
+            "success": False,
+            "error": None,
+            "model_used": None,
+            "latency_ms": None,
+        }
+        return clone
 
     def validate_input(self, data: dict[str, Any]) -> InputT:
         """Validate input data against the agent's input schema."""

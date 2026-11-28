@@ -8,6 +8,8 @@ Requires: ccxt (``pip install ccxt``)
 
 from __future__ import annotations
 
+import contextlib
+import typing
 from typing import Any, Literal
 
 from live_trading.exceptions import ExchangeConnectionError, OrderRejectedError
@@ -17,12 +19,26 @@ from live_trading.exchange.base import (
     ExchangeOrder,
 )
 
-try:
-    import ccxt
+if typing.TYPE_CHECKING:
+    import ccxt.async_support as ccxt
 
     HAS_CCXT = True
-except ImportError:  # pragma: no cover
-    HAS_CCXT = False
+else:
+    try:
+        import ccxt.async_support as ccxt
+
+        HAS_CCXT = True
+    except ImportError:  # pragma: no cover
+        HAS_CCXT = False
+
+        class _Dummy:
+            pass
+
+        ccxt = _Dummy()
+        ccxt.AuthenticationError = Exception
+        ccxt.NetworkError = Exception
+        ccxt.InsufficientFunds = Exception
+        ccxt.InvalidOrder = Exception
 
 
 TESTNET_URLS: dict[str, dict[str, str]] = {
@@ -103,8 +119,12 @@ class KrakenConnector(ExchangeConnector):
             raise ExchangeConnectionError(f"Kraken connection failed: {exc}") from exc
 
     async def disconnect(self) -> None:
+        client = self._client
         self._client = None
         self._connected = False
+        if client is not None:
+            with contextlib.suppress(Exception):
+                await client.close()
 
     @property
     def is_connected(self) -> bool:

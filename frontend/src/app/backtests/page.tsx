@@ -287,8 +287,8 @@ export default function BacktestPage() {
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                 <MetricCard
                   label="Win Rate"
-                  value={`${(m.win_rate * 100).toFixed(1)}%`}
-                  change={m.win_rate * 100}
+                  value={`${m.win_rate.toFixed(1)}%`}
+                  change={m.win_rate}
                 />
                 <MetricCard
                   label="Profit Factor"

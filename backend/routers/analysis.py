@@ -333,6 +333,7 @@ async def _background_analysis(
             symbol=symbol,
             request=request_text,
             timeout_seconds=timeout_seconds,
+            session_id=session_id,
         ):
             # Keep the API-issued id so the caller can correlate the run
             # even though the supervisor creates its own internal state.
@@ -509,6 +510,7 @@ async def _stream_analysis_events(
             symbol=symbol,
             request=request_text,
             timeout_seconds=timeout_seconds,
+            session_id=session_id,
         ):
             state_update.session_id = session_id
             store.put(state_update)

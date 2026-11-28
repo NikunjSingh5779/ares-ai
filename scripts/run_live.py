@@ -138,7 +138,11 @@ async def main():
                 )
                 pipeline.build_graph()
 
-                async for state in pipeline.stream_analysis(symbol=symbol, request="Live analysis run"):
+                async for state in pipeline.stream_analysis(
+                    symbol=symbol,
+                    request="Live analysis run",
+                    interval=interval,
+                ):
                     pass
 
                 logger.info(f"Pipeline completed for candle {current_timestamp}.")

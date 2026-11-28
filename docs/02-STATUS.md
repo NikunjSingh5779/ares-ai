@@ -1,15 +1,16 @@
 <!-- docs/02-STATUS.md -->
 # Status — verified state
 
-**Last verified:** 2026-11-24
-**Branch:** `master` — the supervisor roster fix and the paper-record asyncpg fix
-below are verified on top of the slice-3 merge `854428c`. The dashboard's
-"Analysis failed for BTC-USD" banner was every `POST /api/v1/analyze` returning
-**500**: `registry.register("kronos_predictor", ...)` raises `KeyError` because
-`configs/models.yaml` never had an entry for the ML-only agent. A yaml entry plus
-a source-scan regression test close it. The same backend logs exposed the
-paper-record query failing on asyncpg parameter typing (gap #19), closed in the
-same change.
+**Last verified:** 2026-11-29
+**Branch:** `master` — a full debugging pass on 2026-11-29 fixed pipeline
+wiring (collaborator cloning, candle reuse, quant consensus mapping, journal
+flush), the live-exchange async clients, queue/rate-limit behavior, the paper
+ledger's per-asset data source and `asset_type`, ORM/schema drift, and the
+dashboard's backtest win-rate, portfolio equity curve, risk units, agents
+auto-run, logs fallback labeling, and SSE polling. Frontend deps moved to
+Next.js 16.4.6; nginx now proxies the Next.js frontend and disables buffering
+for the analysis SSE stream. Local gates: **1484 passed, 3 skipped**,
+`ruff` clean, `mypy` clean (218 files), `pnpm lint/typecheck/test/build` green.
 **Branch history:** `master` at `b49223a`. PR #136 squash-merged paper-realism slice 2
 (borrow/funding carry) as `b49223a`; its branch/PR runs **41856026984** (push) and
 **41856038721** (pull request) passed all five jobs, and the post-merge master run
@@ -57,12 +58,12 @@ five jobs, including `postgres-integration` with all three PostgreSQL modules. T
 
 | Check | Command | Result |
 |---|---|---|
-| Test suite | `pytest tests/ -q` | **1434 passed, 3 skipped** (all three PostgreSQL integration modules skip without `ARES_TEST_POSTGRES_URL`); 84.44% coverage |
-| Coverage | `pytest tests/ -q` | **84.44%** default (gate 78%); the ledger module adds 6 tests, the strategy module adds 12, and the improvement module adds 6 when the URL is set |
+| Test suite | `pytest tests/ -q` | **1484 passed, 3 skipped** (all three PostgreSQL integration modules skip without `ARES_TEST_POSTGRES_URL`); 86% coverage |
+| Coverage | `pytest tests/ -q` | **86%** default (gate 78%) |
 | Role authorization | `pytest tests/test_security/test_role_auth.py -q` | **18 passed** — viewer/operator/admin matrix, API-key mapping, missing/unknown role denial, real-route viewer 403s |
 | Health and metrics | `pytest tests/test_monitoring -q` | **34 passed** — 503 on each degraded dependency, 200 only when all answer, Prometheus-backed JSON snapshot, `/metrics` exposition mount |
-| Infra config | `pytest tests/test_infra_config.py -q` | **24 passed** — build args, container service hosts, Chroma pin, LF entrypoint, alert rules, single monitoring set, dashboard JSON, scheduled model-catalog workflow contract |
-| Type check | `mypy .` | **clean, 216 source files** |
+| Infra config | `pytest tests/test_infra_config.py -q` | **28 passed** - build args, container service hosts, Chroma pin, LF entrypoint, alert rules, single monitoring set, dashboard JSON, scheduled model-catalog workflow contract, nginx SSE buffering/timeout, frontend proxy and health endpoint, writable TLS mount |
+| Type check | `mypy .` | **clean, 218 source files** |
 | Structure | `pytest tests/test_icm_structure.py -q` | **20 passed** — contracts exist, entry file small, links resolve |
 | Market candles | `pytest tests/test_market_router.py -q` | **13 passed** — validation, ordering, deduplication, 404/502/504, source selection |
 | Settings | `pytest tests/test_settings_router.py tests/test_settings_service.py -q` | **23 passed** — GET/PUT round-trip, normalization, 422 on safety overrides, 503 when the store is unavailable |
@@ -83,10 +84,10 @@ five jobs, including `postgres-integration` with all three PostgreSQL modules. T
 | Alembic | `python -m alembic heads` | **`0007_carry_costs (head)`** |
 | PostgreSQL 16 P1-C check | temporary container: concurrent fills, duplicate client ID, held lock → 503-equivalent busy error, released lock retry, cancelled writer | passed; no leaked advisory locks; container and script removed |
 | PostgreSQL 16 P1-B check | temporary container: fresh `upgrade head`, P1-A schema → `stamp 0002` → `upgrade head`, duplicate execute before/after restart | passed; container and temporary scripts removed |
-| Frontend build | `pnpm build` (in `frontend/`) | passed (real candle chart on `/markets`; real settings read/write on `/settings`; bounded live/status polling plus skip-link/ARIA/contrast changes on `/live`; persisted draft save/load and backtest handoff on `/strategy-builder`; read-only multi-turn chat on `/chat`; Next 16.2.12) |
+| Frontend build | `pnpm build` (in `frontend/`) | passed (real candle chart on `/markets`; real settings read/write on `/settings`; bounded live/status polling plus skip-link/ARIA/contrast changes on `/live`; persisted draft save/load and backtest handoff on `/strategy-builder`; read-only multi-turn chat on `/chat`; Next 16.4.6) |
 | Frontend lint | `pnpm lint` (in `frontend/`) | clean — ESLint 9 flat config with `eslint-config-next` core-web-vitals, `--max-warnings=0` |
 | Frontend type check | `pnpm typecheck` (in `frontend/`) | clean — `tsc --noEmit` |
-| Frontend tests | `pnpm test` (in `frontend/`) | **18 passed** in 4 files — API client, pipeline polling, auth gate, chat page (Vitest 5 + Testing Library + jsdom) |
+| Frontend tests | `pnpm test` (in `frontend/`) | **20 passed** in 4 files — API client, pipeline polling, auth gate, chat page (Vitest 5 + Testing Library + jsdom) |
 | API ↔ frontend paths | `app.openapi()` vs `src/lib/api.ts` | every path resolves |
 
 ## P0 fixes landed (2026-10-21)
@@ -265,7 +266,7 @@ paths; the symbol name was the only test seam. The Chroma volume was migrated fr
 | Piece | Evidence |
 |---|---|
 | Live page polling | `frontend/src/app/live/page.tsx` fetches status and audit concurrently with `Promise.all`, keeps one refresh in flight, aborts the active request on unmount, pauses the interval while the document is hidden, resumes immediately on visibility, and force-refreshes after start/stop/kill/arm/mode actions so a stale in-flight poll cannot overwrite the action result. The interval still comes from `live_refresh_seconds`. |
-| Pipeline polling | `frontend/src/lib/usePipelinePolling.ts` starts polling only after `POST /analyze` is accepted (avoiding the previous run's state), performs one status request at a time, polls immediately, aborts on unmount, backs off **1 → 2 → 4 → 8 s** on transient failures, and enforces the **60 s** safety timeout. `runAnalysis` rejects a second concurrent trigger. |
+| Pipeline polling | `frontend/src/lib/usePipelinePolling.ts` starts polling only after `POST /analyze` is accepted, polls the returned `session_id` (not just the latest run), performs one status request at a time, polls immediately, aborts on unmount, backs off **1 → 2 → 4 → 8 s** on transient failures, and enforces a **330 s** safety timeout (30 s beyond the backend's 300 s analysis gate). `runAnalysis` rejects a second concurrent trigger; `refreshStatus` reads the last run without starting one. |
 | API client | `frontend/src/lib/api.ts` gives every request a bounded timeout (30 s default; 10 s status/audit/agent, 20 s analyze/candles, 120 s backtest), honours caller `AbortSignal`s, exposes typed `ApiError` (with FastAPI `detail`) and `ApiTimeoutError`, and bounds `/auth/verify`. The existing 401 clear-and-redirect behavior is unchanged. |
 | Accessibility | Root layout has a skip link to `#main-content`; `AuthGate` renders the focusable `main` target. The sidebar has `aria-label`s and `aria-current="page"`. Live actions have labelled status regions, error `role="alert"`, a labelled trading-mode select, and kill/arm dialogs with `role="dialog"`, `aria-modal`, labelled titles/descriptions, Escape handling, and safe initial focus. Strategy-builder inputs are labelled and toggle buttons expose `aria-pressed`. |
 | Contrast | Muted small text was raised from `#52525b` to **`#8b8b93`** (5.86:1 on the base background) and `#71717a` to **`#a1a1aa`** (7.72:1); the `#3f3f46` captions were raised to `#8b8b93` as well. The `--color-text-muted` token now matches. |

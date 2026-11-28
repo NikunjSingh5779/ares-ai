@@ -15,6 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.data.ingestor import MarketDataIngestor
+from paper_trading.assets import data_source_for
 from paper_trading.engine import PaperTradingEngine
 
 if TYPE_CHECKING:
@@ -96,13 +97,20 @@ class PaperTradingWorker:
         if not symbols:
             return
 
-        # 2. Fetch latest 1m candles for these symbols
-        results = await self.ingestor.ingest_batch(
-            symbols=symbols,
-            source="yahoo",  # Can be configured or derived from positions
-            interval="1m",
-            limit=1,
-        )
+        # 2. Fetch latest 1m candles for these symbols from the source that
+        # actually serves each asset class (Binance for mapped crypto, Yahoo
+        # for equities).  ``ingest_batch`` carries one source, so group.
+        results = []
+        for source in dict.fromkeys(data_source_for(symbol) for symbol in symbols):
+            group = [symbol for symbol in symbols if data_source_for(symbol) == source]
+            results.extend(
+                await self.ingestor.ingest_batch(
+                    symbols=group,
+                    source=source,
+                    interval="1m",
+                    limit=1,
+                )
+            )
 
         all_closed_trades: list[ClosedTrade] = []
 

@@ -5,8 +5,8 @@ import { RefreshCw, Cpu, AlertTriangle } from "lucide-react";
 import { StatusBadge } from "@/components/StatusBadge";
 import { PipelineFlow } from "@/components/PipelineFlow";
 import { PriceTicker } from "@/components/PriceTicker";
-import { usePipelinePolling } from "@/lib/usePipelinePolling";
-import type { AgentState } from "@/types/api";
+import { getAgentStatus } from "@/lib/api";
+import type { AgentStatusResponse } from "@/types/api";
 
 const AGENT_NAMES = [
   "market_analyst",
@@ -31,20 +31,27 @@ const agentLabels: Record<string, string> = {
 };
 
 export default function AgentsPage() {
+  const [status, setStatus] = useState<AgentStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [selectedAgent, setSelectedAgent] = useState<string | null>(null);
 
-  // Pipeline hook owns the full lifecycle internally.
-  const { status, running, error, timedOut, runAnalysis } = usePipelinePolling();
-
-  // Trigger a fresh analysis on mount so the pipeline has completed state.
-  useEffect(() => {
-    if (!status?.has_run && !running) {
-      runAnalysis("BTC-USD", "Agent status check").finally(() => setLoading(false));
-    } else {
+  // Read-only monitoring: never trigger an analysis (and therefore a trade)
+  // just by opening this page.
+  async function loadStatus() {
+    setLoading(true);
+    setError(null);
+    try {
+      setStatus(await getAgentStatus());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not load agent status");
+    } finally {
       setLoading(false);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }
+
+  useEffect(() => {
+    void loadStatus();
   }, []);
 
   const pipelineStatus = status?.pipeline_status ?? null;
@@ -63,8 +70,8 @@ export default function AgentsPage() {
         <div className="flex items-center gap-4">
           <PriceTicker symbol="BTCUSDT" />
           <button
-            onClick={() => runAnalysis("BTC-USD", "Agent status check")}
-            disabled={running || loading}
+            onClick={loadStatus}
+            disabled={loading}
             className="btn-primary !py-2 !px-3 !text-xs !font-mono disabled:opacity-50"
           >
             <Cpu size={12} />
@@ -82,14 +89,7 @@ export default function AgentsPage() {
           </span>
         </div>
       )}
-      {timedOut && (
-        <div className="flex items-center gap-2 rounded-xl border border-[rgba(255,159,28,0.2)] bg-[rgba(255,159,28,0.08)] px-4 py-3">
-          <AlertTriangle size={14} className="text-[#ff9f1c]" />
-          <span className="font-mono text-xs text-[#ff9f1c]">
-            Pipeline timed out after 60 seconds.
-          </span>
-        </div>
-      )}
+
 
       {/* Pipeline Flow */}
       <PipelineFlow status={pipelineStatus} />

@@ -4,16 +4,22 @@ from __future__ import annotations
 
 import asyncio
 import time
+from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from langgraph.graph import END, START, StateGraph
 
 from agents.circuit_breaker import CircuitBreakerRegistry
 from agents.client import NoOpLLMClient
+from agents.execution import ExecutionAgent
+from agents.journal import JournalAgent
 from agents.log import AgentLogger
+from agents.market_analyst import MarketAnalystAgent, MarketAnalystInput
 from agents.models import AgentModelConfig, ModelRoster
+from agents.quant import QuantAgent, QuantInput
 from agents.queue import QueueRegistry
 from agents.registry import AgentRegistry
 from agents.retry import RetryConfig
@@ -23,17 +29,21 @@ from agents.state import (
     ConsensusOutput,
     MarketAnalystOutput,
     PipelineStatus,
+    QuantOutput,
     RiskOutput,
 )
 from agents.supervisor import (
     AnalysisDeadlineExceededError,
     Supervisor,
+    _analysis_and_vision_node,
+    _execute_agent_impl,
     _execute_agent_node,
     _make_node_fn,
     _merge_pipeline_status,
     _raise_if_deadline_expired,
     _remaining_seconds,
 )
+from backend.data.models import OHLCVData
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -809,3 +819,246 @@ class TestSupervisorDeadline:
 
         with pytest.raises(AnalysisDeadlineExceededError, match="before analysis_and_vision"):
             await supervisor.run(symbol="BTC-USD", request="test", timeout_seconds=0)
+
+
+# ---------------------------------------------------------------------------
+# Dependency-injection, candle, and input-mapping regressions
+# ---------------------------------------------------------------------------
+
+
+def _candles(count: int = 60) -> list[OHLCVData]:
+    return [
+        OHLCVData(
+            symbol="BTC-USD",
+            source="yahoo",
+            interval="1d",
+            timestamp=datetime(2024, 1, 1, tzinfo=UTC),
+            open=100.0 + i,
+            high=101.0 + i,
+            low=99.0 + i,
+            close=100.5 + i,
+            volume=1000.0 + i,
+        )
+        for i in range(count)
+    ]
+
+
+def _approved_state() -> AgentState:
+    return AgentState(
+        symbol="BTC-USD",
+        request="analyze",
+        session_id="session-1",
+        candles=_candles(),
+        market_analyst=MarketAnalystOutput(
+            confidence=85.0,
+            direction="long",
+            bias="bullish",
+            setup="trend",
+            entry_zone="100",
+            stop_loss="90",
+            targets=["120"],
+            invalidation="close below 90",
+            confluence="rsi",
+            indicators={"rsi": 55},
+            rationale="Bullish",
+        ),
+        risk=RiskOutput(
+            approved=True,
+            max_position_size=2.0,
+            stop_loss=90.0,
+            risk_score=20.0,
+            reasons=[],
+            rationale="Approved",
+        ),
+    )
+
+
+class TestAgentDependencyInjection:
+    """Registered agent instances keep their injected collaborators."""
+
+    @pytest.mark.asyncio
+    async def test_execution_agent_keeps_ledger_and_engine(self, router: ModelRouter) -> None:
+        ledger = AsyncMock()
+        ledger.execute_signal = AsyncMock(
+            return_value={
+                "accepted": True,
+                "position_id": "pos-1",
+                "fill_price": 160.0,
+                "quantity": 2.0,
+            }
+        )
+        engine = MagicMock()
+        engine.execute_signal.return_value = {
+            "accepted": True,
+            "position_id": "pos-engine",
+            "fill_price": 160.0,
+            "quantity": 2.0,
+        }
+        agent = ExecutionAgent(
+            engine=engine,
+            ledger=ledger,
+            live_engine=MagicMock(),
+            session_factory=AsyncMock(),
+        )
+        config = AgentModelConfig.from_dict("execution", {"primary": "model-execution"})
+
+        update = await _execute_agent_impl("execution", _approved_state(), agent, config, router)
+
+        assert update["execution"].executed is True
+        ledger.execute_signal.assert_awaited_once()
+        engine.execute_signal.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_execution_agent_receives_state_candles(self, router: ModelRouter) -> None:
+        ledger = AsyncMock()
+        ledger.execute_signal = AsyncMock(
+            return_value={"accepted": True, "position_id": "pos-1", "fill_price": 160.0, "quantity": 2.0}
+        )
+        agent = ExecutionAgent(engine=MagicMock(), ledger=ledger)
+        config = AgentModelConfig.from_dict("execution", {"primary": "model-execution"})
+
+        update = await _execute_agent_impl("execution", _approved_state(), agent, config, router)
+
+        assert update["execution"].executed is True
+
+    @pytest.mark.asyncio
+    async def test_journal_agent_keeps_session_factory_and_flushes(self, router: ModelRouter) -> None:
+        class _RecordingSession:
+            async def __aenter__(self) -> _RecordingSession:
+                return self
+
+            async def __aexit__(self, *args: Any) -> None:
+                return None
+
+            async def execute(self, *args: Any, **kwargs: Any) -> None:
+                return None
+
+            async def commit(self) -> None:
+                return None
+
+            async def rollback(self) -> None:
+                return None
+
+        class _RecordingFactory:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def __call__(self) -> _RecordingSession:
+                self.calls += 1
+                return _RecordingSession()
+
+        factory = _RecordingFactory()
+        agent = JournalAgent(session_factory=factory)  # type: ignore[arg-type]
+        config = AgentModelConfig.from_dict("journal", {"primary": "model-journal"})
+
+        update = await _execute_agent_impl("journal", _approved_state(), agent, config, router)
+
+        assert update["journal"] is not None
+        assert factory.calls >= 1
+
+    @pytest.mark.asyncio
+    async def test_quant_receives_market_analyst_result(self, router: ModelRouter) -> None:
+        seen: list[QuantInput] = []
+
+        class _CapturingQuant(QuantAgent):
+            async def process(self, inputs: QuantInput) -> dict[str, Any]:  # type: ignore[override]
+                seen.append(inputs)
+                return QuantOutput(
+                    confidence=85.0,
+                    direction="long",
+                    expected_return=1.5,
+                    strategy_name="momentum",
+                    params={},
+                    rationale="quant",
+                ).model_dump()
+
+        agent = _CapturingQuant(router=router)
+        config = AgentModelConfig.from_dict("quant", {"primary": "model-quant"})
+
+        update = await _execute_agent_impl("quant", _approved_state(), agent, config, router)
+
+        assert update["quant"].direction == "long"
+        assert seen[0].market_analyst_result is not None
+        assert seen[0].market_analyst_result["direction"] == "long"
+
+
+class TestPipelineCandles:
+    """The analysis node loads candles once and passes them downstream."""
+
+    @pytest.mark.asyncio
+    async def test_analysis_node_populates_state_candles(
+        self,
+        model_roster: ModelRoster,
+        router: ModelRouter,
+    ) -> None:
+        candles = _candles()
+        seen_by_analyst: list[list[OHLCVData] | None] = []
+
+        class _FixedMarketAnalyst(MarketAnalystAgent):
+            async def process(self, inputs: MarketAnalystInput) -> dict[str, Any]:  # type: ignore[override]
+                seen_by_analyst.append(inputs.candles)
+                return MarketAnalystOutput(
+                    confidence=85.0,
+                    direction="long",
+                    bias="bullish",
+                    setup="trend",
+                    entry_zone="100",
+                    stop_loss="90",
+                    targets=["120"],
+                    invalidation="close below 90",
+                    confluence="rsi",
+                    indicators={"rsi": 55},
+                    rationale="fixed",
+                ).model_dump()
+
+        class _Ingestor:
+            async def ingest(self, request: Any) -> SimpleNamespace:
+                return SimpleNamespace(candles=candles)
+
+        registry = AgentRegistry(
+            model_roster=model_roster,
+            router=router,
+            breaker_registry=CircuitBreakerRegistry(),
+            queue_registry=QueueRegistry(),
+        )
+        for name in model_roster.agent_names:
+            registry.register(name)
+        registry.register("market_analyst", agent=_FixedMarketAnalyst(router=router, ingestor=_Ingestor()))  # type: ignore[arg-type]
+
+        sup = Supervisor(registry=registry, router=router, logger=AsyncMock(spec=AgentLogger))
+        sup.build_graph()
+
+        state = AgentState(symbol="BTC-USD", request="analyze", session_id="s1")
+        update = await _analysis_and_vision_node(state)
+
+        assert update["candles"] == candles
+        assert seen_by_analyst and seen_by_analyst[0] == candles
+        assert update["vision"].chart_pattern is not None
+
+
+class TestStreamSessionId:
+    @pytest.mark.asyncio
+    async def test_stream_analysis_uses_the_caller_session_id(
+        self,
+        supervisor: Supervisor,
+    ) -> None:
+        seen: list[str] = []
+
+        async def hook(state: AgentState) -> None:
+            seen.append(state.session_id)
+
+        supervisor.post_run_hook = hook
+        supervisor.build_graph()
+
+        states = [
+            state
+            async for state in supervisor.stream_analysis(
+                symbol="BTC-USD",
+                request="analyze",
+                session_id="caller-session",
+            )
+        ]
+
+        assert states
+        assert all(state.session_id == "caller-session" for state in states)
+        assert seen == ["caller-session"]

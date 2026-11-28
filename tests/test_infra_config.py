@@ -135,6 +135,50 @@ def test_entrypoint_stamps_init_sql_bootstrap() -> None:
     assert "alembic upgrade head" in text
 
 
+# ── nginx reverse proxy ─────────────────────────────────────────────────
+
+
+def test_nginx_streams_sse_without_buffering() -> None:
+    """The analysis SSE route must disable buffering and outlive the run.
+
+    nginx buffers proxied responses by default, which turns the incremental
+    pipeline stream into one burst at the end, and its 90 s read timeout is
+    shorter than ``analysis_timeout_seconds`` (300 s).
+    """
+    text = (PROJECT_ROOT / "docker" / "nginx" / "nginx.conf").read_text(encoding="utf-8")
+
+    assert "location = /api/v1/analyze/stream" in text
+    stream_block = text.split("location = /api/v1/analyze/stream", 1)[1].split("location ", 1)[0]
+    assert "proxy_buffering off" in stream_block
+    assert "X-Accel-Buffering no" in stream_block
+    match = re.search(r"proxy_read_timeout\s+(\d+)s", stream_block)
+    assert match is not None and int(match.group(1)) >= 300
+
+
+def test_nginx_serves_frontend_and_health() -> None:
+    """nginx must proxy the dashboard and expose a plain-HTTP health check."""
+    text = (PROJECT_ROOT / "docker" / "nginx" / "nginx.conf").read_text(encoding="utf-8")
+
+    assert "upstream frontend" in text
+    assert "proxy_pass http://frontend;" in text
+    assert "location = /healthz" in text
+
+    dockerfile = (PROJECT_ROOT / "docker" / "nginx" / "Dockerfile").read_text(encoding="utf-8")
+    assert "http://localhost:80/healthz" in dockerfile
+
+
+def test_root_compose_mounts_writable_certs_for_nginx() -> None:
+    """The nginx entrypoint generates a self-signed pair when none is mounted."""
+    compose = yaml.safe_load((PROJECT_ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    nginx = compose["services"]["nginx"]
+
+    assert "./docker/nginx/ssl:/etc/nginx/ssl" in nginx["volumes"]
+    assert nginx["depends_on"]["frontend"]["condition"] == "service_healthy"
+
+    entrypoint = (PROJECT_ROOT / "docker" / "nginx" / "entrypoint.sh").read_text(encoding="utf-8")
+    assert "openssl req -x509" in entrypoint
+
+
 # ── Default fallback consistency ────────────────────────────────────────
 
 

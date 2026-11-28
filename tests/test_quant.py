@@ -314,7 +314,7 @@ class TestSignalBuilders:
                 "bollinger_bands": {"upper": 155.0, "lower": 130.0, "middle": 142.5},
             }
         )
-        assert signal["direction"] == "short"
+        assert signal["direction"] == "long"
         assert signal["strategy_name"] == "breakout"
 
     def test_breakout_signal_lower(self) -> None:
@@ -326,7 +326,7 @@ class TestSignalBuilders:
                 "bollinger_bands": {"upper": 155.0, "lower": 130.0, "middle": 142.5},
             }
         )
-        assert signal["direction"] == "long"
+        assert signal["direction"] == "short"
         assert signal["strategy_name"] == "breakout"
 
     def test_neutral_signal(self) -> None:

@@ -99,6 +99,7 @@ class LLMClient:
 
         self._clients: dict[str, httpx.AsyncClient] = {}
         self._circuit_breakers: dict[str, dict[str, Any]] = {}
+        self._google_429_count = 0
 
     def _check_circuit_breaker(self, model: str) -> None:
         cb = self._circuit_breakers.get(model)
@@ -155,7 +156,7 @@ class LLMClient:
                 headers["Authorization"] = f"Bearer {api_key}"
             if provider == "open_router":
                 headers["HTTP-Referer"] = "https://localhost:3000"
-                headers["X-Title"] = "BacktestEngine"
+                headers["X-Title"] = "ARES AI"
 
             base_url = str(config.get("base_url", "")).rstrip("/")
             timeout = float(config.get("timeout", self.default_timeout))
@@ -283,9 +284,6 @@ class LLMClient:
                     "Triggering router fallback chain."
                 )
                 self._record_failure(model)
-                import asyncio
-
-                await asyncio.sleep(5)
             else:
                 logger.error(f"HTTP error from provider '{provider}': {e.response.text}")
                 self._record_failure(model)

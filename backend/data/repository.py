@@ -41,9 +41,9 @@ class MarketDataRepository:
         FROM market_data
         WHERE symbol = :symbol
           AND interval = :interval
-          AND (:source IS NULL OR source = :source)
-          AND (:start_date IS NULL OR timestamp >= :start_date)
-          AND (:end_date IS NULL OR timestamp <= :end_date)
+          AND (CAST(:source AS VARCHAR) IS NULL OR source = CAST(:source AS VARCHAR))
+          AND (CAST(:start_date AS TIMESTAMPTZ) IS NULL OR timestamp >= CAST(:start_date AS TIMESTAMPTZ))
+          AND (CAST(:end_date AS TIMESTAMPTZ) IS NULL OR timestamp <= CAST(:end_date AS TIMESTAMPTZ))
         ORDER BY timestamp {order}
         LIMIT :limit
         OFFSET :offset

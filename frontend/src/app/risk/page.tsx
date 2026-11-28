@@ -99,11 +99,11 @@ export default function RiskPage() {
             />
             <MetricCard
               label="Max Position Size"
-              value={risk.max_position_size != null ? `$${risk.max_position_size.toLocaleString()}` : "N/A"}
+              value={risk.max_position_size != null ? `${risk.max_position_size.toFixed(4)} units` : "N/A"}
             />
             <MetricCard
               label="Stop Loss"
-              value={risk.stop_loss != null ? `${risk.stop_loss.toFixed(1)}%` : "N/A"}
+              value={risk.stop_loss != null ? `$${risk.stop_loss.toFixed(2)}` : "N/A"}
             />
           </>
         )}
@@ -112,7 +112,7 @@ export default function RiskPage() {
             <MetricCard
               label="Total P&L"
               value={`$${portfolio.total_pnl.toLocaleString()}`}
-              change={portfolio.total_pnl > 0 ? portfolio.total_return_pct : -portfolio.total_return_pct}
+              change={portfolio.total_pnl === 0 ? null : portfolio.total_return_pct}
             />
             <MetricCard
               label="Max Drawdown"

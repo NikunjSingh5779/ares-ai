@@ -111,12 +111,12 @@ class TestQueueRegistry:
         queue = registry.get("model-a", rpm=50)
         assert queue.rpm == 50
 
-    def test_get_ignores_rpm_for_existing(self) -> None:
-        """If queue already exists, rpm parameter is ignored."""
+    def test_get_updates_rpm_for_existing(self) -> None:
+        """A changed roster RPM must not be masked by the cached queue."""
         registry = QueueRegistry()
         registry.register("model-a", rpm=10)
         queue = registry.get("model-a", rpm=999)
-        assert queue.rpm == 10  # unchanged
+        assert queue.rpm == 999
 
     def test_all_stats(self) -> None:
         registry = QueueRegistry()

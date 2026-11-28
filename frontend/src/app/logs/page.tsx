@@ -45,19 +45,6 @@ export default function LogsPage() {
     });
   }
 
-  if (agentStatus?.model_chain_used) {
-    Object.entries(agentStatus.model_chain_used).forEach(([agent, models]) => {
-      if (models.length > 1) {
-        logs.push({
-          timestamp: new Date().toISOString(),
-          level: "warn",
-          source: agent,
-          message: `Used fallback chain: ${models.join(" → ")}`,
-        });
-      }
-    });
-  }
-
   if (agentStatus?.degraded) {
     logs.push({
       timestamp: new Date().toISOString(),

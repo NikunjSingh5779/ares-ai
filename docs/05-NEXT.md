@@ -18,6 +18,15 @@ done; operational items remain in `02-STATUS.md` gap #9 (`OPENROUTER_API_KEY` +
 catalog dispatch) and gap #10 (pre-P1-A short-position reconciliation). Any further
 paper-realism work (for example price-impact modelling) needs explicit human agreement.
 
+The 2026-11-29 debugging pass fixed pipeline wiring (registered-agent cloning, one candle
+window per run, quant consensus mapping, API-owned session ids, journal flush), the async
+exchange clients, queue rate limiting, paper asset classification and `asset_type`
+persistence, ORM/schema drift, the dashboard's win-rate/equity-curve/risk units and
+read-only `/agents` page, nginx SSE buffering plus the frontend proxy, and the pre-commit
+and load-test configuration. Local gates are green in `02-STATUS.md`. Still open:
+PostgreSQL integration modules need `ARES_TEST_POSTGRES_URL` locally (CI runs them),
+Alertmanager delivery, and real production secrets/TLS certificates.
+
 ## Phase 0 — capital safety (block release)
 
 Completed 2026-10-21: **0.1 auth**, **0.2 one live-order path + fail-closed kill switch**,
@@ -111,9 +120,11 @@ Python client.
   `live_refresh_seconds` preference.
 
 **React and accessibility**
-- `usePipelinePolling.ts`: **done 2026-10-22** — polling starts after `POST /analyze`
-  is accepted, one status request at a time, abort on unmount, and 1/2/4/8 s backoff
-  under the 60 s safety timeout. `runAnalysis` rejects concurrent triggers.
+- `usePipelinePolling.ts`: **done 2026-10-22; session-scoped 2026-11-29** — polling starts
+  after `POST /analyze` is accepted, follows the returned `session_id`, one status request
+  at a time, abort on unmount, and 1/2/4/8 s backoff under a 330 s safety timeout (30 s
+  beyond the backend's 300 s analysis gate). `runAnalysis` rejects concurrent triggers;
+  `refreshStatus` reads the last run without starting one.
 - `api.ts`: **done 2026-10-22** — bounded request timeouts, caller `AbortSignal`
   support, and typed `ApiError`/`ApiTimeoutError`; the auth header and 401 redirect
   remain in place.
@@ -195,7 +206,7 @@ authenticated route shells; data-populated states remain an optional follow-up.
 
 ## Phase 3 — hygiene
 
-- Keep `mypy .` green (clean on 211 files as of 2026-10-24).
+- Keep `mypy .` green (clean on 218 files as of 2026-11-29).
 - Keep verified numbers out of README; it points at `02-STATUS.md` as the single
   source of truth. Re-check roadmap status when a slice lands.
 - Improvement engine: **metric rename and unsafe suggestion removed 2026-10-24;

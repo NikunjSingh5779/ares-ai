@@ -9,6 +9,7 @@ Fully deterministic — no LLM calls.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime
 from typing import Any
@@ -179,7 +180,8 @@ class MemoryAgent(BaseAgent[MemoryInput, MemoryOutput]):
         rolling_memory = rolling_memory[-10:]
         # --- Store in ChromaDB ---
         if self.chroma_client and memories:
-            collection = self.get_collection(inputs.strategy_id)
+            # chromadb's HTTP client is synchronous; keep it off the event loop.
+            collection = await asyncio.to_thread(self.get_collection, inputs.strategy_id)
             if collection:
                 ids = []
                 docs = []
@@ -192,7 +194,12 @@ class MemoryAgent(BaseAgent[MemoryInput, MemoryOutput]):
                         {"type": mem["type"], "importance": mem["importance"], "timestamp": mem["timestamp"]}
                     )
                 try:
-                    collection.add(ids=ids, documents=docs, metadatas=metadatas)  # type: ignore[arg-type]
+                    await asyncio.to_thread(
+                        collection.add,
+                        ids=ids,
+                        documents=docs,
+                        metadatas=metadatas,  # type: ignore[arg-type]
+                    )
                 except Exception as e:
                     logger.error(f"Unhandled exception: {e}", exc_info=True)
                     pass

@@ -355,12 +355,20 @@ def compute_time_series_metrics(candles: list[OHLCVData]) -> dict[str, Any]:
     closes = _extract_closes(candles)
     series = pd.Series(closes)
 
-    try:
-        adf_result = adfuller(series.dropna())
-        is_stationary = adf_result[1] < 0.05
-    except Exception as e:
-        logger.error(f"Unhandled exception: {e}", exc_info=True)
+    # A constant or perfectly deterministic series has zero residual variation
+    # in its first difference.  ADF's auxiliary OLS then divides by zero (the
+    # `ssr == 0` log likelihood), so treat it as non-stationary without the
+    # degenerate call.
+    diff_var = float(series.diff().dropna().var()) if len(series) > 1 else 0.0
+    if not math.isfinite(diff_var) or diff_var <= 0.0:
         is_stationary = False
+    else:
+        try:
+            adf_result = adfuller(series.dropna())
+            is_stationary = adf_result[1] < 0.05
+        except Exception as e:
+            logger.error(f"Unhandled exception: {e}", exc_info=True)
+            is_stationary = False
 
     trend_strength = None
     seasonal_strength = None

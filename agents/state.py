@@ -206,6 +206,8 @@ class AgentState(BaseModel):
     symbol: str = ""
     request: str = ""
     request_type: str = "analysis"
+    # Candle interval used when the supervisor has to load market data.
+    interval: str = "1d"
     # When false, the graph stops after risk and never executes a trade.
     # ``/signal`` uses this to mint a signed approval for ``POST /execute``.
     execute_trades: bool = True

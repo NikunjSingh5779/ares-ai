@@ -50,8 +50,11 @@ def ingestor():
 @pytest.fixture
 def session_factory():
     mock_session = AsyncMock()
-    mock_session.execute = AsyncMock()
-    mock_session.execute.return_value.scalar.return_value = 1  # Dummy ID
+    # ``execute(...).scalar()`` is synchronous in the worker; keep the result
+    # object a MagicMock so calling scalar() cannot mint an unawaited coroutine.
+    mock_result = MagicMock()
+    mock_result.scalar.return_value = 1  # Dummy ID
+    mock_session.execute = AsyncMock(return_value=mock_result)
     mock_session.commit = AsyncMock()
 
     mock_factory = MagicMock()
@@ -72,7 +75,7 @@ async def test_worker_tick_closes_trade_and_persists(engine, ingestor, session_f
     assert len(engine._closed_trades) == 1
     assert engine._closed_trades[0].exit_reason == "take_profit"
 
-    ingestor.ingest_batch.assert_called_once_with(symbols=["BTC-USD"], source="yahoo", interval="1m", limit=1)
+    ingestor.ingest_batch.assert_called_once_with(symbols=["BTC-USD"], source="binance", interval="1m", limit=1)
 
     # Check DB was updated
     session = session_factory.return_value.__aenter__.return_value
